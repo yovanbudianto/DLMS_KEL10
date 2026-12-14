@@ -1,0 +1,13 @@
+# DLMS Design Direction
+
+> Reading this as: Digital Library web platform (public editorial homepage + multi-role circulation workspace) for readers, librarians, and administrators, in a Sunlit Folio / Midnight Studio visual language, dial ENERGY 2 / RHYTHM 3 / MOTION 2.
+
+## Dial & Written Rationale (R-31)
+
+- **Dial:** `ENERGY 2 / RHYTHM 3 / MOTION 2`
+- **Why this color palette (R-01, R-21, R-25, R-29):** 92% warm sunlit paper neutral (`#fbf8f1` light / `#111520` dark) keeps long book records effortless to read, Cobalt Blue (`#1d4ed8` / `#60a5fa`) marks primary actions and active navigation, and one deliberate Ochre Amber accent (`#b45309` / `#fbbf24`) highlights ready-to-claim holds, ratings, and focus rings; one Midnight Studio band (`#151b2b`) provides mid-page section rhythm contrast.
+- **Why this layout & spacing (R-05):** Equal `1280px` website edges (`.site-wrap`) unify the public landing homepage (`/`) and workspace (`/dashboard`, `/catalog`, `/loans`, `/reservations`, `/lists`, `/librarian`, `/admin/users`), while homepage sections vary across split hero, full-width interactive `app-frame` workspace tabs, sticky editorial role chapters, and live curated book shelf (`RHYTHM 3`).
+- **Why this typography (R-06):** Editorial serif (`Iowan Old Style`, `Palatino Linotype`, `Georgia`) gives book titles and headings printed-edition character, humanist sans (`Segoe UI Variable`, `Segoe UI`) keeps controls legible at 16px+, and tabular monospace (`Cascadia Mono`, `Consolas`) aligns ISBNs, call numbers, queue positions, and IDR fine amounts.
+- **Why use cards & radius scale (R-11, R-12, R-14):** Flat hairline surfaces (`1px` border, `10px` controls, `14px`–`18px` cards) avoid floating shadows everywhere; flagship spotlight and active shelf previews take wider horizontal proportions than supporting grid items to reflect content hierarchy.
+- **Why these icons & book covers (R-04, R-22, R-40):** Bespoke library domain SVGs (`BookIcon`, `LoansIcon`, `HoldIcon`, `ListIcon`, `DeskIcon`, `SearchIcon`, `ArrowRightIcon` reserved strictly for primary navigation transitions) pair with local `2:3` book cover plates (`/covers/cover-1.jpg` to `cover-6.jpg`) carrying explicit `width`/`height`, spine crease shading, and WCAG AA contrast scrims.
+- **Why this motion (R-19, R-39):** Staggered hero entrance (`560ms` ease-out) orients first-time visitors once on load, tactile `-2px` card lift + `1.03` cover zoom inside frames + `-1px` button step respond to fine pointers without tilt, and the hero rack preview cycle (`3.6s`) includes an accessible Pause/Play button and stops completely under `prefers-reduced-motion: reduce`.

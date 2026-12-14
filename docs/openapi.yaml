@@ -1,0 +1,526 @@
+openapi: 3.0.3
+info:
+  title: DLMS — Digital Library Management System API
+  version: 1.2.0
+  description: REST API for DLMS concepts (identity, session, verification, catalog, ebook, circulation, reservation, review, readinglist) and cross-concept synchronizations.
+servers:
+  - url: http://localhost:8080
+    description: Local Go API server
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        '200': { description: Service and database healthy }
+        '503': { description: Database unavailable }
+  /docs:
+    get:
+      summary: OpenAPI interactive viewer
+      responses:
+        '200': { description: HTML OpenAPI viewer }
+  /api/v1/auth/register:
+    post:
+      summary: Register a member account with a KTP/KTM identity document (Sync RegisterUser = identity.Register + verification.Submit + session.Create)
+      description: |
+        The document is validated before the account is created. The account starts with
+        verification status `pending`; the member can sign in and browse, but borrowing and
+        reservations return 403 `verification_required` until staff approve the document.
+        Body limit 3 MiB (photo max 2 MiB, JPG/PNG, sniffed from the bytes).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, full_name, password, document_type, document_number, document_image]
+              properties:
+                email: { type: string, format: email }
+                full_name: { type: string, minLength: 2, maxLength: 120 }
+                password: { type: string, minLength: 8, maxLength: 128, description: Must contain a letter and a digit }
+                document_type: { type: string, enum: [ktp, ktm] }
+                document_number: { type: string, description: "KTP: 16-digit NIK (province 11-94, valid birth date). KTM: NIM, 5-20 letters/digits" }
+                institution: { type: string, description: Campus name, required for ktm }
+                document_image: { type: string, description: "Photo as data URL (data:image/jpeg;base64,...) or bare base64" }
+      responses:
+        '201': { description: User registered and HttpOnly session cookie issued }
+        '400': { description: Validation error (email, password, NIK/NIM, campus, or photo) }
+        '409': { description: Email or identity number already registered }
+        '413': { description: Body too large }
+        '429': { description: Rate limit exceeded }
+  /api/v1/auth/login:
+    post:
+      summary: Sign in with email and password (Sync LoginUser)
+      responses:
+        '200': { description: Authenticated with HttpOnly session cookie and CSRF token }
+        '401': { description: Invalid credentials }
+        '403': { description: Account inactive }
+        '429': { description: Rate limit exceeded }
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke active session and clear cookies (Sync LogoutUser)
+      responses:
+        '204': { description: Signed out }
+        '401': { description: Unauthorized }
+  /api/v1/auth/me:
+    get:
+      summary: Get current authenticated user and CSRF token
+      responses:
+        '200': { description: Current user }
+        '401': { description: Unauthorized }
+    patch:
+      summary: Update current user display name (identity.UpdateProfile)
+      responses:
+        '200': { description: Updated user }
+        '400': { description: Validation error }
+        '401': { description: Unauthorized }
+  /api/v1/auth/password:
+    post:
+      summary: Change own password (Sync ChangePassword = identity.ChangePassword + session.RevokeAllForUser + session.Create)
+      description: All other sessions of the user are revoked; this browser receives a fresh session cookie and CSRF token. Rate-limited like login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '200': { description: Password changed, new session issued }
+        '400': { description: "wrong_password, weak password, or same as current" }
+        '401': { description: Unauthorized }
+        '429': { description: Rate limit exceeded }
+  /api/v1/verification/me:
+    get:
+      summary: Own identity verification status (none | pending | verified | rejected | not_required); number is masked
+      responses:
+        '200': { description: Status and masked document details }
+        '401': { description: Unauthorized }
+    post:
+      summary: Upload a KTP/KTM again (allowed only when none or rejected — members only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document_type, document_number, document_image]
+              properties:
+                document_type: { type: string, enum: [ktp, ktm] }
+                document_number: { type: string }
+                institution: { type: string }
+                document_image: { type: string }
+      responses:
+        '201': { description: Submitted, status pending }
+        '400': { description: Validation error }
+        '403': { description: Staff accounts do not need verification }
+        '409': { description: Already pending/verified, or number used by another account }
+  /api/v1/verifications:
+    get:
+      summary: List identity submissions with member name (librarian/admin)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, verified, rejected] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Paginated submissions (pending oldest first) }
+        '403': { description: Forbidden }
+  /api/v1/verifications/{id}/document:
+    get:
+      summary: Identity photo (librarian/admin only, Cache-Control no-store)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: JPG or PNG bytes }
+        '403': { description: Forbidden }
+        '404': { description: Not found }
+  /api/v1/verifications/{id}/approve:
+    post:
+      summary: Approve a pending submission; the member can borrow from now on (librarian/admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Verified }
+        '409': { description: Not pending }
+  /api/v1/verifications/{id}/reject:
+    post:
+      summary: Reject a pending submission with a reason shown to the member (librarian/admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 300 }
+      responses:
+        '200': { description: Rejected }
+        '400': { description: Reason missing or too long }
+        '409': { description: Not pending }
+  /api/v1/books/{id}/ebook:
+    get:
+      summary: Read the e-book PDF online (librarian/admin, or member with a verified KTP/KTM — no loan needed)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: "application/pdf, Cache-Control no-store" }
+        '401': { description: Not signed in }
+        '403': { description: "Member not verified (code verification_required)" }
+        '404': { description: Book has no e-book }
+    put:
+      summary: Upload or replace the e-book PDF of a book (librarian/admin, Sync UploadEbook)
+      description: Raw PDF body (Content-Type application/pdf), max 15 MB. Original file name in the URL-encoded X-File-Name header. The file is checked from its bytes (%PDF- header, %%EOF trailer).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: E-book info (file name, size, upload time) }
+        '400': { description: Not a valid PDF }
+        '403': { description: Forbidden }
+        '404': { description: Book not found }
+        '413': { description: Larger than 15 MB }
+    delete:
+      summary: Remove the e-book of a book (librarian/admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Removed }
+        '404': { description: Book has no e-book }
+  /api/v1/dashboard:
+    get:
+      summary: Reader dashboard summary (Sync GetDashboard)
+      responses:
+        '200': { description: Loans, holds, reading list counts, and featured books }
+        '401': { description: Unauthorized }
+  /api/v1/books:
+    get:
+      summary: List and search books with tag/availability filters, sorting, and pagination (catalog.ListBooks)
+      parameters:
+        - { name: ebook, in: query, schema: { type: boolean }, description: "true = only titles with an e-book; every item carries has_ebook" }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: tag
+          in: query
+          schema: { type: string }
+        - name: available
+          in: query
+          schema: { type: boolean }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [newest, title, rating, year] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
+      responses:
+        '200': { description: Paginated books list }
+        '400': { description: Invalid page or limit (limit must be 1 to 50) }
+    post:
+      summary: Create catalog book (catalog.CreateBook — librarian, admin)
+      responses:
+        '201': { description: Created book }
+        '400': { description: Validation error }
+        '403': { description: Forbidden }
+        '409': { description: Duplicate ISBN }
+  /api/v1/books/{id}:
+    get:
+      summary: Get book detail with tags, reviews, waitlist count, and active user loan (Sync GetBookDetail)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Book detail }
+        '404': { description: Not found }
+    patch:
+      summary: Update book metadata and total copies (catalog.UpdateBook — librarian, admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated book }
+        '403': { description: Forbidden }
+    delete:
+      summary: Delete book from catalog (catalog.DeleteBook — librarian, admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Deleted }
+        '403': { description: Forbidden }
+  /api/v1/tags:
+    get:
+      summary: List all subject tags (catalog.ListTags)
+      responses:
+        '200': { description: List of tags }
+    post:
+      summary: Create subject tag (catalog.CreateTag — librarian, admin)
+      responses:
+        '201': { description: Created tag }
+        '403': { description: Forbidden }
+        '409': { description: Tag exists }
+  /api/v1/books/{id}/tags:
+    put:
+      summary: Replace tags attached to a book (catalog.SetBookTags — librarian, admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated tag list }
+  /api/v1/loans:
+    get:
+      summary: List loans (own loans for member; scope=all for librarian/admin)
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, active, overdue, returned, rejected] } }
+        - { name: compensation, in: query, schema: { type: string, enum: [none, pending, settled] }, description: Filter by damage/loss compensation status }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Paginated enriched loans }
+    post:
+      summary: Borrow an available book (Sync BorrowBook)
+      responses:
+        '201': { description: Loan created }
+        '403': { description: "Staff account, or member not verified yet (code verification_required)" }
+        '409': { description: Out of stock, duplicate active loan, or loan limit reached }
+  /api/v1/loans/{id}/return:
+    post:
+      summary: Return a borrowed book and promote next waitlist hold (Sync ReturnBook)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Loan marked returned and optional promoted reservation }
+  /api/v1/loans/{id}/handover:
+    post:
+      summary: Librarian confirms physical handover of a pending loan; 7-day term starts
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Loan is now active }
+        '409': { description: Loan is not pending }
+  /api/v1/loans/{id}/reject:
+    post:
+      summary: Librarian rejects a pending loan; the copy goes to the next hold or back to stock
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Loan rejected }
+        '409': { description: Loan is not pending }
+  /api/v1/loans/{id}/incident:
+    post:
+      summary: Record a damaged or lost book on an open loan (lost closes the loan and removes the copy)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [incident_type]
+              properties:
+                incident_type: { type: string, enum: [damaged, lost] }
+                incident_note: { type: string }
+                final_compensation: { type: integer, minimum: 0, maximum: 10000000 }
+      responses:
+        '200': { description: Incident recorded, compensation pending }
+        '409': { description: Loan not open or incident already recorded }
+  /api/v1/loans/{id}/compensation:
+    patch:
+      summary: Mark a pending damage/loss compensation as settled
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Compensation settled }
+        '409': { description: No pending compensation }
+  /api/v1/loans/{id}/renew:
+    post:
+      summary: Renew an active loan if no members are waiting (Sync RenewLoan)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Loan renewed }
+        '409': { description: Max renewals reached or waitlist active }
+  /api/v1/reservations:
+    get:
+      summary: List holds (own holds for member; scope=all for librarian/admin, with member name/email and call number)
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all] } }
+        - { name: status, in: query, schema: { type: string, enum: [waiting, ready, claimed, cancelled] } }
+      responses:
+        '200': { description: Enriched reservations }
+    post:
+      summary: Place a waitlist hold on an out-of-stock book (Sync PlaceReservation)
+      responses:
+        '201': { description: Reservation created }
+        '403': { description: "Staff account, or member not verified yet (code verification_required)" }
+        '409': { description: Book still in stock, already borrowed, or duplicate hold }
+  /api/v1/reservations/{id}/cancel:
+    post:
+      summary: Cancel a waiting or ready hold (Sync CancelReservation)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Reservation cancelled }
+  /api/v1/reservations/{id}/claim:
+    post:
+      summary: Claim a ready hold and convert to active loan (Sync ClaimReservation)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201': { description: Loan created from hold }
+        '403': { description: Forbidden — only the reservation owner may claim }
+        '409': { description: Hold is not ready or expired }
+  /api/v1/books/{id}/reviews:
+    get:
+      summary: List reviews for a book
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: List of reviews }
+    post:
+      summary: Create or update a review and refresh the book rating summary (Sync SubmitReview) — only for members who borrowed the book (loan handed over)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201': { description: Saved review }
+        '400': { description: Rating not 1-5 or comment too long }
+        '403': { description: "Never borrowed this book, or the loan is still pending (code review_requires_loan)" }
+  /api/v1/reviews/{id}:
+    delete:
+      summary: Delete review and refresh book rating summary (Sync DeleteReview)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Deleted }
+  /api/v1/lists:
+    get:
+      summary: Own reading lists plus public lists published by librarians/admins (Sync ListReadingLists); each item has owner_name and is_mine
+      responses:
+        '200': { description: Accessible reading lists }
+    post:
+      summary: Create reading list (Sync CreateReadingList) — is_public=true only for librarians/admins
+      responses:
+        '201': { description: Created reading list }
+        '400': { description: Validation error }
+        '403': { description: "Member tried to publish a list (code public_list_staff_only)" }
+        '409': { description: Duplicate list with same title within 2 minutes }
+  /api/v1/lists/{id}:
+    get:
+      summary: Get reading list detail with books (Sync GetReadingListDetail)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Reading list detail }
+    patch:
+      summary: Update reading list metadata (readinglist.UpdateList)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated list }
+    delete:
+      summary: Delete reading list (readinglist.DeleteList)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Deleted }
+  /api/v1/lists/{id}/items:
+    post:
+      summary: Add book to reading list (Sync AddBookToReadingList)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201': { description: Added item }
+  /api/v1/lists/{id}/items/{bookId}:
+    delete:
+      summary: Remove book from reading list (readinglist.RemoveItem)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: bookId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Removed }
+  /api/v1/users:
+    get:
+      summary: Search and filter user accounts (identity.ListUsers — admin only)
+      responses:
+        '200': { description: Paginated users }
+        '403': { description: Forbidden }
+  /api/v1/users/{id}/role:
+    patch:
+      summary: Change user role (identity.UpdateRole — admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated user }
+  /api/v1/users/{id}/status:
+    patch:
+      summary: Activate or deactivate account and revoke sessions (Sync SetUserStatus — admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated user }
